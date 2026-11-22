@@ -61,10 +61,24 @@ __IO uint32_t BspButtonState = BUTTON_RELEASED;
 SAI_HandleTypeDef hsai_BlockA1;
 
 /* USER CODE BEGIN PV */
-#define TONE_FRAMES 480U
-#define TONE_WORDS  (TONE_FRAMES * 2U)
+#define AUDIO_SAMPLE_RATE_HZ       48000U
+#define AUDIO_BLOCK_FRAMES         480U
+#define AUDIO_BLOCK_WORDS          (AUDIO_BLOCK_FRAMES * 2U)
 
-static int16_t tone_buffer[TONE_WORDS];
+#define DELAY_TIME_MS              300U
+#define DELAY_SAMPLES              ((AUDIO_SAMPLE_RATE_HZ * DELAY_TIME_MS) / 1000U)
+#define DELAY_FEEDBACK_Q15         18022L  /* 0.55 feedback */
+
+#define TEST_REPEAT_SAMPLES        (AUDIO_SAMPLE_RATE_HZ * 2U)
+#define TEST_BURST_SAMPLES         (AUDIO_SAMPLE_RATE_HZ / 20U)
+#define TEST_TONE_PERIOD_SAMPLES   (AUDIO_SAMPLE_RATE_HZ / 1000U)
+#define TEST_AMPLITUDE             6000
+
+static int16_t audio_tx_buffer[AUDIO_BLOCK_WORDS];
+static int16_t delay_buffer[DELAY_SAMPLES];
+
+static uint32_t delay_write_index = 0U;
+static uint32_t test_sample_counter = 0U;
 /* USER CODE END PV */
 
 /* Private function prototypes -----------------------------------------------*/
@@ -72,12 +86,84 @@ void SystemClock_Config(void);
 static void MX_GPIO_Init(void);
 static void MX_SAI1_Init(void);
 /* USER CODE BEGIN PFP */
-
+static int16_t ClampToInt16(int32_t value);
+static int16_t GenerateTestInput(void);
+static int16_t ProcessDelay(int16_t input);
+static void FillAudioBlock(void);
 /* USER CODE END PFP */
 
 /* Private user code ---------------------------------------------------------*/
 /* USER CODE BEGIN 0 */
+static int16_t ClampToInt16(int32_t value)
+{
+    if (value > 32767)
+    {
+        return 32767;
+    }
 
+    if (value < -32768)
+    {
+        return -32768;
+    }
+
+    return (int16_t)value;
+}
+
+static int16_t GenerateTestInput(void)
+{
+    uint32_t position = test_sample_counter;
+    int16_t sample = 0;
+
+    if (position < TEST_BURST_SAMPLES)
+    {
+        uint32_t phase = position % TEST_TONE_PERIOD_SAMPLES;
+
+        sample = (phase < (TEST_TONE_PERIOD_SAMPLES / 2U))
+                     ? (int16_t)TEST_AMPLITUDE
+                     : (int16_t)-TEST_AMPLITUDE;
+    }
+
+    test_sample_counter++;
+
+    if (test_sample_counter >= TEST_REPEAT_SAMPLES)
+    {
+        test_sample_counter = 0U;
+    }
+
+    return sample;
+}
+
+static int16_t ProcessDelay(int16_t input)
+{
+    int16_t delayed = delay_buffer[delay_write_index];
+
+    int32_t feedback_sample =
+        (int32_t)input
+        + (((int32_t)delayed * DELAY_FEEDBACK_Q15) / 32768L);
+
+    delay_buffer[delay_write_index] = ClampToInt16(feedback_sample);
+
+    delay_write_index++;
+
+    if (delay_write_index >= DELAY_SAMPLES)
+    {
+        delay_write_index = 0U;
+    }
+
+    return ClampToInt16((int32_t)input + (int32_t)delayed);
+}
+
+static void FillAudioBlock(void)
+{
+    for (uint32_t frame = 0U; frame < AUDIO_BLOCK_FRAMES; frame++)
+    {
+        int16_t input = GenerateTestInput();
+        int16_t output = ProcessDelay(input);
+
+        audio_tx_buffer[2U * frame] = output;
+        audio_tx_buffer[2U * frame + 1U] = output;
+    }
+}
 /* USER CODE END 0 */
 
 /**
@@ -167,13 +253,8 @@ HAL_GPIO_WritePin(GPIOE, GPIO_PIN_13, GPIO_PIN_RESET);
 	GPIO_InitStruct.Pull = GPIO_PULLDOWN;
 	HAL_GPIO_Init(GPIOG, &GPIO_InitStruct);
 	/* Create a quiet 1 kHz stereo square wave at 48 kHz */
-	for (uint32_t frame = 0; frame < 480U; frame++)
-	{
-	    int16_t sample = ((frame % 48U) < 24U) ? 4000 : -4000;
-
-	    tone_buffer[2U * frame] = sample;          /* Left */
-	    tone_buffer[2U * frame + 1U] = sample;     /* Right */
-	}
+  delay_write_index = 0U;
+  test_sample_counter = 0U;
   /* USER CODE END 2 */
 
   /* Initialize leds */
@@ -201,22 +282,25 @@ HAL_GPIO_WritePin(GPIOE, GPIO_PIN_13, GPIO_PIN_RESET);
   /* USER CODE END BSP */
 
   /* Infinite loop */
-  /* USER CODE BEGIN WHILE */
-  while (1)
-  {
-	  if (HAL_SAI_Transmit(&hsai_BlockA1,
-	                       (uint8_t *)tone_buffer,
-	                       960U,
-	                       1000U) != HAL_OK)
-	  {
-	      Error_Handler();
-	  }
+
+ /* USER CODE BEGIN WHILE */
+while (1)
+{
+    FillAudioBlock();
+
+    if (HAL_SAI_Transmit(&hsai_BlockA1,
+                         (uint8_t *)audio_tx_buffer,
+                         (uint16_t)AUDIO_BLOCK_WORDS,
+                         1000U) != HAL_OK)
+    {
+        Error_Handler();
+    }
 
     /* USER CODE END WHILE */
 
     /* USER CODE BEGIN 3 */
-  }
-  /* USER CODE END 3 */
+}
+/* USER CODE END 3 */
 }
 
 /**
