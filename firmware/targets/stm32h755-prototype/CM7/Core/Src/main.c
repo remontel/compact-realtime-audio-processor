@@ -61,31 +61,10 @@ __IO uint32_t BspButtonState = BUTTON_RELEASED;
 SAI_HandleTypeDef hsai_BlockA1;
 
 /* USER CODE BEGIN PV */
-#define SAMPLE_RATE       48000U
-#define SINE_FREQUENCY    440U
-#define SAMPLES_PER_CYCLE (SAMPLE_RATE / SINE_FREQUENCY)
+#define TONE_FRAMES 480U
+#define TONE_WORDS  (TONE_FRAMES * 2U)
 
-#define AUDIO_FRAMES      (SAMPLES_PER_CYCLE * 2U)
-#define AUDIO_WORDS       (TRIANGLE_FRAMES * 2U)
-
-#define PI_F              3.14159265358979323846f
-#define AMPLITUDE         12000.0f
-
-#define TRIANGLE_FREQUENCY     440U
-#define TRIANGLE_FRAMES      1200U
-#define TRIANGLE_WORDS  (TRIANGLE_FRAMES * 2U)
-
-#define TRIANGLE_AMPLITUDE   6000
-/*
- * 16-bit stereo samples:
- * Left, Right, Left, Right, ...
- *
- * DMA-accessible AXI SRAM, aligned for D-cache maintenance.
- */
-__attribute__((section(".audio_dma"), aligned(32)))
-static uint16_t audio_buffer[AUDIO_WORDS];
-
-volatile uint32_t i2s_error_code = 0;
+static int16_t tone_buffer[TONE_WORDS];
 /* USER CODE END PV */
 
 /* Private function prototypes -----------------------------------------------*/
@@ -98,92 +77,7 @@ static void MX_SAI1_Init(void);
 
 /* Private user code ---------------------------------------------------------*/
 /* USER CODE BEGIN 0 */
-static void Generate_Sine_Wave(void)
-{
-    for (uint32_t i = 0; i < AUDIO_FRAMES; i++)
-    {
-        float phase = 2.0f * PI_F *
-                      (float)i /
-                      (float)SAMPLES_PER_CYCLE;
 
-        float sine_value = sinf(phase);
-
-        int16_t sample =
-            (int16_t)(AMPLITUDE * sine_value);
-
-        // Stereo: identical audio on left and right
-        audio_buffer[2U * i]     = (uint16_t)sample;
-        audio_buffer[2U * i + 1] = (uint16_t)sample;
-    }
-}
-
-static void Generate_Tri_Wave(void)
-{
-	for (uint32_t i = 0; i < TRIANGLE_FRAMES; i++)
-	{
-		   // 11 complete cycles in 1200 samples.
-		    uint32_t phase = (i * 11U) % TRIANGLE_FRAMES;
-
-		    int32_t sample;
-
-		    if (phase < TRIANGLE_FRAMES / 2U)
-		    {
-		        // Rising section: -Amplitude to +Amplitude.
-		        sample = -TRIANGLE_AMPLITUDE +
-		            (4 * TRIANGLE_AMPLITUDE * (int32_t)phase)
-		            / (int32_t)TRIANGLE_FRAMES;
-		    }
-		    else
-		    {
-		        // Falling section: +Amplitude to -Amplitude.
-		        sample = 3 * TRIANGLE_AMPLITUDE -
-		            (4 * TRIANGLE_AMPLITUDE * (int32_t)phase)
-		            / (int32_t)TRIANGLE_FRAMES;
-		    }
-
-
-    audio_buffer[2U * i]     = (uint16_t)sample;
-    audio_buffer[2U * i + 1U] = (uint16_t)sample;
-	}
-}
-
-static void Start_I2S_Audio(void)
-{
-    Generate_Tri_Wave();
-
-    /*
-     * Clean D-cache so DMA reads the generated samples.
-     * The buffer address is 32-byte aligned.
-     * Its size is also a multiple of 32 bytes.
-     */
-    SCB_CleanDCache_by_Addr(
-        (uint32_t *)audio_buffer,
-        sizeof(audio_buffer)
-    );
-
-    HAL_StatusTypeDef status;
-
-    status = HAL_I2S_Transmit_DMA(
-        &hi2s2,
-        audio_buffer,
-        (uint16_t)AUDIO_WORDS
-    );
-
-    if (status != HAL_OK)
-    {
-        i2s_error_code = HAL_I2S_GetError(&hi2s2);
-        Error_Handler();
-    }
-}
-
-void HAL_I2S_ErrorCallback(I2S_HandleTypeDef *hi2s)
-{
-    if (hi2s->Instance == SPI2)
-    {
-        i2s_error_code = HAL_I2S_GetError(hi2s);
-        Error_Handler();
-    }
-}
 /* USER CODE END 0 */
 
 /**
@@ -194,28 +88,7 @@ int main(void)
 {
 
   /* USER CODE BEGIN 1 */
-	int main(void)
-	{
-	    HAL_Init();
-
-	    SystemClock_Config();
-
-	    MX_GPIO_Init();
-
-	    // DMA must be initialized before I2S
-	    MX_DMA_Init();
-
-	    MX_I2S2_Init();
-
-	    // Generate and transmit sine wave
-	    Start_I2S_Audio();
-
-	    while (1)
-	    {
-	        // DMA continuously sends audio
-	        // CPU is free for other tasks
-	    }
-	}
+	
   /* USER CODE END 1 */
 /* USER CODE BEGIN Boot_Mode_Sequence_0 */
 #if defined(DUAL_CORE_BOOT_SYNC_SEQUENCE)
